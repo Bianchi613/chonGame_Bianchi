@@ -1,6 +1,5 @@
 package chon.group.game.domain.agent;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import javafx.scene.SnapshotParameters;
@@ -14,6 +13,8 @@ import javafx.scene.paint.Color;
  * The agent can move in specific directions and chase a target.
  */
 public class Agent {
+
+    public enum FlightPattern { PATROL, WAVE, LEVEL, DIVE, ZIGZAG }
 
     /** X position (horizontal) of the agent. */
     private int posX;
@@ -38,12 +39,16 @@ public class Agent {
 
     /** The initial agent's health. */
     private int health;
+    private boolean boss = false;
+    private int scoreValue = 100;
 
     /** The maximum agent's health. */
     private int fullHealth;
 
     /* The time of the last hit taken. */
     private long lastHitTime = 0;
+    private long nextShotTime = 0;
+    private long protectedUntil = 0;
 
     /* Flag to control the invulnerability status of the agent. */
     private boolean invulnerable;
@@ -51,16 +56,19 @@ public class Agent {
     /* Invulnerability (in milliseconds) */
     private final long INVULNERABILITY_COOLDOWN = 500;
 
-    // Jumping parameters
-    private boolean isJumping = false;
-    private int jumpHeight = 140;
-    private int gravity = 7;
+    private volatile int jetDirection = 0;
+    private int verticalPatrolDirection = 1;
+    private FlightPattern flightPattern = FlightPattern.PATROL;
+    private int horizontalSpeed = 2;
+    private int flightAnchorY;
+    private int flightTick;
+    private double flightPhase;
 
     // Movement boundaries
     private int minX = 0;
     private int maxX = 1300; // Assuming the right side boundary
-    private int minY = 375;
-    private int maxY = 1000; // Assuming the bottom side boundary
+    private int minY = 0;
+    private int maxY = 780;
 
     /**
      * Constructor to initialize the agent properties including its direction.
@@ -84,6 +92,7 @@ public class Agent {
         this.fullHealth = health;
         this.image = new Image(getClass().getResource(pathImage).toExternalForm());
         this.flipped = flipped;
+        this.flightAnchorY = this.posY;
     }
 
     /**
@@ -111,16 +120,17 @@ public class Agent {
         this.posX = Math.max(minX, Math.min(posX, maxX - width));  // Limite horizontal
     }
 
+    /** Moves an agent with the scrolling world, including beyond screen edges. */
+    public void shiftX(int amount) {
+        this.posX += amount;
+    }
+
     public int getPosY() {
         return posY;
     }
 
     public void setPosY(int posY) {
-        if (isJumping) {
-            this.posY = posY;  // Permite pulo acima de minY
-        } else {
-            this.posY = Math.max(minY, Math.min(posY, maxY - height));  // Limite vertical
-        }
+        this.posY = Math.max(minY, Math.min(posY, maxY - height));
     }
 
     public int getHeight() {
@@ -157,6 +167,22 @@ public class Agent {
 
     public int getFullHealth() {
         return fullHealth;
+    }
+
+    public boolean isBoss() {
+        return boss;
+    }
+
+    public void setBoss(boolean boss) {
+        this.boss = boss;
+    }
+
+    public int getScoreValue() {
+        return scoreValue;
+    }
+
+    public void setScoreValue(int scoreValue) {
+        this.scoreValue = scoreValue;
     }
 
     public void setFullHealth(int fullHealth) {
@@ -211,43 +237,129 @@ public class Agent {
 
     // Moves the agent based on input directions (RIGHT, LEFT, UP, DOWN)
     public void move(List<String> movements) {
-        if (movements.contains("RIGHT")) {
-            if (flipped)
+        int deltaX = 0;
+        int deltaY = 0;
+        if (movements.contains("RIGHT") && !movements.contains("LEFT")) {
+            deltaX = speed;
+            if (flipped) {
                 this.flipImage();
-            setPosX(posX += speed);
-        } else if (movements.contains("LEFT")) {
-            if (!flipped)
+            }
+        } else if (movements.contains("LEFT") && !movements.contains("RIGHT")) {
+            deltaX = -speed;
+            if (!flipped) {
                 this.flipImage();
-            setPosX(posX -= speed);
-        } else if (movements.contains("UP")) {
-            setPosY(posY -= speed);
-        } else if (movements.contains("DOWN")) {
-            setPosY(posY += speed);
+            }
         }
-    }
+        if (movements.contains("UP") && !movements.contains("DOWN")) deltaY = -speed;
+        else if (movements.contains("DOWN") && !movements.contains("UP")) deltaY = speed;
 
-    // Makes the agent chase a target (targetX, targetY)
-    public void chase(int targetX, int targetY) {
-        if (targetX > this.posX) {
-            this.move(new ArrayList<>(List.of("RIGHT")));
-        } else if (targetX < this.posX) {
-            this.move(new ArrayList<>(List.of("LEFT")));
+        // Keep diagonal movement at roughly the same speed as straight movement.
+        if (deltaX != 0 && deltaY != 0) {
+            int diagonalSpeed = Math.max(1, (int) Math.round(speed / Math.sqrt(2)));
+            deltaX = deltaX > 0 ? diagonalSpeed : -diagonalSpeed;
+            deltaY = deltaY > 0 ? diagonalSpeed : -diagonalSpeed;
         }
-        if (targetY > this.posY) {
-            this.move(new ArrayList<>(List.of("DOWN")));
-        } else if (targetY < this.posY) {
-            this.move(new ArrayList<>(List.of("UP")));
-        }
+        jetDirection = deltaY < 0 ? -1 : (deltaY > 0 ? 1 : (deltaX != 0 ? 2 : 0));
+        setPosX(posX + deltaX);
+        setPosY(posY + deltaY);
     }
 
     // Take damage and handle invulnerability
-    public void takeDamage(int damage) {
+    public boolean takeDamage(int damage) {
+        if (isProtected()) return false;
         this.invulnerable = this.updateInvulnerability();
         if (!this.invulnerable && this.health > 0) {
-            this.health = health - damage;
-            if (this.health < 0) this.health = 0;
-            else this.lastHitTime = System.currentTimeMillis();
+            this.health = Math.max(0, this.health - damage);
+            this.lastHitTime = System.currentTimeMillis();
+            this.invulnerable = true;
+            return true;
         }
+        return false;
+    }
+
+    public void protectFor(long milliseconds) {
+        protectedUntil = System.currentTimeMillis() + milliseconds;
+    }
+
+    public boolean isProtected() {
+        return System.currentTimeMillis() < protectedUntil;
+    }
+
+    /** True briefly after damage, for the hit flash effect. */
+    public boolean isHit() {
+        long elapsed = System.currentTimeMillis() - lastHitTime;
+        return lastHitTime > 0 && elapsed >= 0 && elapsed < 180;
+    }
+
+    /** Returns -1 while rising, 1 while descending, and 0 while level. */
+    public int getJetDirection() {
+        return jetDirection;
+    }
+
+    public boolean canShoot(long now, long cooldown) {
+        if (now < nextShotTime) return false;
+        nextShotTime = now + cooldown;
+        return true;
+    }
+
+    public void setNextShotTime(long nextShotTime) {
+        this.nextShotTime = nextShotTime;
+    }
+
+    public void setFlight(FlightPattern pattern, int leftSpeed, double phase) {
+        this.flightPattern = pattern;
+        this.horizontalSpeed = Math.max(1, leftSpeed);
+        this.flightPhase = phase;
+        this.flightAnchorY = posY;
+        this.flightTick = 0;
+    }
+
+    /** Every enemy pattern moves left; only the vertical path changes. */
+    public void advanceEnemy(int minY, int maxY) {
+        shiftX(-horizontalSpeed);
+        flightTick++;
+        int previousY = posY;
+        int targetY;
+        switch (flightPattern) {
+            case WAVE:
+                targetY = flightAnchorY + (int) Math.round(
+                        48 * Math.sin(flightTick * (0.065 + 0.003 * (flightPhase % 3))));
+                break;
+            case LEVEL:
+                targetY = flightAnchorY + (int) Math.round(
+                        9 * Math.sin(flightTick * 0.045));
+                break;
+            case DIVE:
+                targetY = flightAnchorY + (int) Math.round(
+                        45 * (1 - Math.cos(flightTick * Math.PI * 2 / 140)));
+                break;
+            case ZIGZAG:
+                int zigTick = flightTick % 128;
+                if (zigTick < 32) targetY = flightAnchorY + zigTick;
+                else if (zigTick < 64) targetY = flightAnchorY + 64 - zigTick;
+                else if (zigTick < 96) targetY = flightAnchorY - (zigTick - 64);
+                else targetY = flightAnchorY - (128 - zigTick);
+                break;
+            default:
+                patrolVertically(minY, maxY);
+                return;
+        }
+        setPosY(Math.max(minY, Math.min(targetY, maxY - height)));
+        jetDirection = posY < previousY ? -1 : (posY > previousY ? 1 : 2);
+    }
+
+    /** Advances an enemy left while it patrols vertically. */
+    public void advanceLeftAndPatrol(int minY, int maxY) {
+        shiftX(-2);
+        patrolVertically(minY, maxY);
+    }
+
+    /** Patrols vertically without changing horizontal position. */
+    public void patrolVertically(int minY, int maxY) {
+        if (posY <= minY) verticalPatrolDirection = 1;
+        else if (posY + height >= maxY) verticalPatrolDirection = -1;
+        jetDirection = verticalPatrolDirection < 0 ? -1 : 1;
+        setPosY(posY + (verticalPatrolDirection < 0 ? -speed : speed));
     }
 
     // Update invulnerability status
@@ -256,23 +368,6 @@ public class Agent {
             return false;
         }
         return true;
-    }public void jump() {
-        if (!isJumping) {  // Check if the agent is already jumping
-            isJumping = true;
-            new Thread(() -> {
-                // Jump up (ascending)
-                for (int i = 0; i < jumpHeight / gravity; i++) {
-                    posY -= gravity;  // Move upwards
-                    try { Thread.sleep(20); } catch (InterruptedException e) {}
-                }
-                
-                // Fall down (gravity effect)
-                for (int i = 0; i < jumpHeight / gravity; i++) {
-                    posY += gravity;  // Move downwards
-                    try { Thread.sleep(20); } catch (InterruptedException e) {}
-                }
-                isJumping = false;  // Reset jumping state
-            }).start();
-        }
     }
-}    
+
+}

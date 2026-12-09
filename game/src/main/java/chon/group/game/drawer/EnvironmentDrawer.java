@@ -23,6 +23,17 @@ public interface EnvironmentDrawer {
      */
     void drawAgents();
 
+    void drawBullets();
+
+    void drawExplosions();
+
+    void drawGameMessage(String message, int credits, int countdown);
+
+    void drawVictoryEntry(String name, int score, int highScore, String highScoreName,
+                          boolean saved, boolean saveError);
+
+    void drawHud(int lives, int score, int highScore);
+
     /**
      * Draws the life bar for agents or players.
      */

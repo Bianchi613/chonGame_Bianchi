@@ -1,10 +1,14 @@
 package chon.group.game.domain.environment;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 
 import chon.group.game.domain.agent.Agent;
+import chon.group.game.domain.agent.Bullet;
+import chon.group.game.domain.effect.Explosion;
 import javafx.scene.image.Image;
+import javafx.scene.paint.Color;
 
 /**
  * Represents the game environment, including properties such as dimensions,
@@ -30,6 +34,7 @@ public class Environment {
 
     /** The background image of the environment. */
     private Image image;
+    private Image groundImage;
 
     /** The background image of the pause. */
     private Image pauseImage;
@@ -39,6 +44,9 @@ public class Environment {
 
     /** List of agents present in the environment. */
     private List<Agent> agents = new ArrayList<Agent>();
+    private List<Bullet> bullets = new ArrayList<Bullet>();
+    private List<Explosion> explosions = new ArrayList<Explosion>();
+    private double backgroundOffset = 0;
 
     /**
      * Default constructor to create an empty environment.
@@ -175,6 +183,14 @@ public class Environment {
         this.image = new Image(getClass().getResource(pathImage).toExternalForm());
     }
 
+    public Image getGroundImage() {
+        return groundImage;
+    }
+
+    public void setGroundImage(String pathImage) {
+        this.groundImage = new Image(getClass().getResource(pathImage).toExternalForm());
+    }
+
     public Image getPauseImage() {
         return pauseImage;
     }
@@ -210,6 +226,111 @@ public class Environment {
         return agents;
     }
 
+    public List<Bullet> getBullets() {
+        return bullets;
+    }
+
+    public List<Explosion> getExplosions() {
+        return explosions;
+    }
+
+    public void explodeProtagonist() {
+        if (protagonist == null) return;
+        explosions.add(new Explosion(protagonist.getPosX() + protagonist.getWidth() / 2.0,
+                protagonist.getPosY() + protagonist.getHeight() / 2.0,
+                Math.max(protagonist.getWidth(), protagonist.getHeight()) * 1.4));
+    }
+
+    /** Scrolls only the lunar ground; ships move under their own control. */
+    public void scrollWorld(int pixels) {
+        if (width <= 0) return;
+        backgroundOffset += pixels;
+    }
+
+    public double getBackgroundOffset() {
+        return backgroundOffset;
+    }
+
+    /** The protagonist fires horizontally in the direction she is facing. */
+    public void protagonistShoot() {
+        if (protagonist == null || protagonist.getHealth() <= 0) return;
+        double direction = protagonist.isFlipped() ? -1 : 1;
+        double startX = protagonist.getPosX() + (direction > 0 ? protagonist.getWidth() : 0);
+        double startY = protagonist.getPosY() + protagonist.getHeight() / 2.0;
+        bullets.add(new Bullet(startX, startY, direction * 8, 0, 25, protagonist, Color.LIMEGREEN));
+    }
+
+    /** An agent fires a projectile aimed at another agent. */
+    public void shootAt(Agent shooter, Agent target, Color color, int damage) {
+        if (shooter == null || target == null || shooter.getHealth() <= 0 || target.getHealth() <= 0) return;
+        double startX = shooter.getPosX() + shooter.getWidth() / 2.0;
+        double startY = shooter.getPosY() + shooter.getHeight() / 2.0;
+        double targetX = target.getPosX() + target.getWidth() / 2.0;
+        double targetY = target.getPosY() + target.getHeight() / 2.0;
+        double deltaX = targetX - startX;
+        double deltaY = targetY - startY;
+        double distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
+        if (distance == 0) return;
+        double speed = shooter.isBoss() ? 5.0 : 4.5;
+        bullets.add(new Bullet(startX, startY, deltaX / distance * speed,
+                deltaY / distance * speed, damage, shooter, color));
+    }
+
+    public void updateBullets() {
+        for (Bullet bullet : bullets) bullet.update();
+        bullets.removeIf(bullet -> bullet.getX() < -20 || bullet.getX() > width + 20
+                || bullet.getY() < -20 || bullet.getY() > height + 20);
+    }
+
+    /** Applies projectile damage and removes bullets that hit a target. */
+    public boolean detectBulletCollisions() {
+        List<Bullet> hitBullets = new ArrayList<>();
+        boolean damageApplied = false;
+        for (Bullet bullet : bullets) {
+            if (bullet.getOwner() == protagonist) {
+                for (Agent enemy : agents) {
+                    if (enemy.getHealth() > 0 && intersects(bullet, enemy)) {
+                        damageApplied |= enemy.takeDamage(bullet.getDamage());
+                        hitBullets.add(bullet);
+                        break;
+                    }
+                }
+            } else if (protagonist != null && protagonist.getHealth() > 0
+                    && intersects(bullet, protagonist)) {
+                damageApplied |= protagonist.takeDamage(bullet.getDamage());
+                hitBullets.add(bullet);
+            }
+        }
+        bullets.removeAll(hitBullets);
+        return damageApplied;
+    }
+
+    public List<Agent> removeDeadAgents() {
+        List<Agent> defeated = new ArrayList<>();
+        Iterator<Agent> iterator = agents.iterator();
+        while (iterator.hasNext()) {
+            Agent agent = iterator.next();
+            if (agent.getHealth() <= 0) {
+                explosions.add(new Explosion(agent.getPosX() + agent.getWidth() / 2.0,
+                        agent.getPosY() + agent.getHeight() / 2.0,
+                        Math.max(agent.getWidth(), agent.getHeight())));
+                iterator.remove();
+                defeated.add(agent);
+            } else if (!agent.isBoss() && agent.getPosX() + agent.getWidth() < 0) {
+                iterator.remove();
+            }
+        }
+        explosions.removeIf(Explosion::isExpired);
+        return defeated;
+    }
+
+    private boolean intersects(Bullet bullet, Agent agent) {
+        return bullet.getX() < agent.getPosX() + agent.getWidth()
+                && bullet.getX() + bullet.getSize() > agent.getPosX()
+                && bullet.getY() < agent.getPosY() + agent.getHeight()
+                && bullet.getY() + bullet.getSize() > agent.getPosY();
+    }
+
     /**
      * Sets the list of agents present in the environment.
      *
@@ -239,14 +360,14 @@ public class Environment {
      * Detects collisions between the protagonist and other agents in the
      * environment.
      */
-    public void detectCollision() {
-        for (Agent agent : this.agents) {
-            if (protagonist != null && intersect(this.protagonist, agent)) {
-                System.out.println("Collision detected with agent: " + agent);
-                /* The protagonist takes damage when colliding with an agent. */
-                protagonist.takeDamage(10);
-            }
+    public boolean detectCollision() {
+        if (protagonist == null || protagonist.getHealth() <= 0 || protagonist.isProtected()) {
+            return false;
         }
+        for (Agent agent : this.agents) {
+            if (agent.getHealth() > 0 && intersect(this.protagonist, agent)) return true;
+        }
+        return false;
     }
 
     /**

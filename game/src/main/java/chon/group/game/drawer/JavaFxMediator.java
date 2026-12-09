@@ -9,6 +9,8 @@
 package chon.group.game.drawer;
 
 import chon.group.game.domain.agent.Agent;
+import chon.group.game.domain.agent.Bullet;
+import chon.group.game.domain.effect.Explosion;
 import chon.group.game.domain.environment.Environment;
 import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.paint.Color;
@@ -27,7 +29,7 @@ public class JavaFxMediator implements EnvironmentDrawer {
      */
     public JavaFxMediator(Environment environment, GraphicsContext gc) {
         this.environment = environment;
-        this.drawer = new JavaFxDrawer(gc, this);
+        this.drawer = new JavaFxDrawer(gc);
     }
 
     /**
@@ -43,11 +45,24 @@ public class JavaFxMediator implements EnvironmentDrawer {
      */
     @Override
     public void drawBackground() {
-        drawer.drawImage(this.environment.getImage(),
-                this.environment.getPosX(),
-                this.environment.getPosY(),
-                this.environment.getWidth(),
-                this.environment.getHeight());
+        // Keep the sky, Earth, and stars fixed together.
+        javafx.scene.image.Image background = this.environment.getImage();
+        drawer.drawImage(background, this.environment.getPosX(), this.environment.getPosY() - 70,
+                this.environment.getWidth(), this.environment.getHeight());
+
+        // Loop the transparent lunar terrain. Mirrored alternate tiles have
+        // matching edge pixels, so the circular join does not create a seam.
+        javafx.scene.image.Image ground = this.environment.getGroundImage();
+        double tileHeight = this.environment.getHeight() + 20;
+        double scale = tileHeight / ground.getHeight();
+        double tileWidth = ground.getWidth() * scale;
+        double scroll = this.environment.getBackgroundOffset();
+        double offset = scroll % tileWidth;
+        long firstTile = (long) (scroll / tileWidth);
+        double groundY = this.environment.getHeight() - tileHeight;
+        double firstX = -offset;
+        drawGroundTile(ground, firstX, groundY, tileWidth, tileHeight, firstTile);
+        drawGroundTile(ground, firstX + tileWidth, groundY, tileWidth, tileHeight, firstTile + 1);
     }
 
     /**
@@ -57,31 +72,38 @@ public class JavaFxMediator implements EnvironmentDrawer {
     @Override
     public void drawAgents() {
         for (Agent agent : this.environment.getAgents()) {
-            drawer.drawImage(agent.getImage(),
+            boolean boss = agent.isBoss();
+            drawer.drawJets(agent.getPosX(), agent.getPosY(), agent.getWidth(), agent.getHeight(),
+                    agent.getJetDirection(), agent.isFlipped(), 0, System.currentTimeMillis());
+            drawer.drawActor(agent.getImage(),
                     agent.getPosX(),
                     agent.getPosY(),
                     agent.getWidth(),
-                    agent.getHeight());
+                    agent.getHeight(), agent.isHit());
             drawer.drawLifeBar(agent.getHealth(),
                     agent.getFullHealth(),
                     agent.getWidth(),
                     agent.getPosX(),
                     agent.getPosY(),
-                    Color.DARKRED);
+                    boss ? Color.ORANGERED : Color.DARKRED);
         }
-        drawer.drawImage(this.environment.getProtagonist().getImage(),
-                this.environment.getProtagonist().getPosX(),
-                this.environment.getProtagonist().getPosY(),
-                this.environment.getProtagonist().getWidth(),
-                this.environment.getProtagonist().getHeight());
-        drawer.drawLifeBar(this.environment.getProtagonist().getHealth(),
-                this.environment.getProtagonist().getFullHealth(),
-                this.environment.getProtagonist().getWidth(),
-                this.environment.getProtagonist().getPosX(),
-                this.environment.getProtagonist().getPosY(),
-                Color.GREEN);
-        drawer.drawStatusPanel(this.environment.getProtagonist().getPosX(),
-                this.environment.getProtagonist().getPosY());
+        Agent protagonist = this.environment.getProtagonist();
+        if (protagonist.getHealth() > 0) {
+            boolean visible = !protagonist.isProtected()
+                    || (System.currentTimeMillis() / 120) % 2 == 0;
+            if (visible) {
+                drawer.drawJets(protagonist.getPosX(), protagonist.getPosY(),
+                        protagonist.getWidth(), protagonist.getHeight(),
+                        protagonist.getJetDirection(), protagonist.isFlipped(),
+                        -14, System.currentTimeMillis());
+                drawer.drawActor(protagonist.getImage(), protagonist.getPosX(),
+                        protagonist.getPosY(), protagonist.getWidth(),
+                        protagonist.getHeight(), protagonist.isHit());
+            }
+            drawer.drawLifeBar(protagonist.getHealth(), protagonist.getFullHealth(),
+                    protagonist.getWidth(), protagonist.getPosX(), protagonist.getPosY(),
+                    Color.GREEN);
+        }
     }
 
     /**
@@ -117,5 +139,45 @@ public class JavaFxMediator implements EnvironmentDrawer {
                 (int) this.environment.getPauseImage().getHeight(),
                 this.environment.getWidth(),
                 this.environment.getHeight());
+    }
+
+    @Override
+    public void drawBullets() {
+        for (Bullet bullet : environment.getBullets()) {
+            drawer.drawProjectile(bullet.getX(), bullet.getY(), bullet.getSize(), bullet.getColor());
+        }
+    }
+
+    @Override
+    public void drawExplosions() {
+        for (Explosion explosion : environment.getExplosions()) {
+            drawer.drawExplosion(explosion);
+        }
+    }
+
+    @Override
+    public void drawGameMessage(String message, int credits, int countdown) {
+        drawer.drawGameMessage(message, credits, countdown,
+                environment.getWidth(), environment.getHeight());
+    }
+
+    @Override
+    public void drawVictoryEntry(String name, int score, int highScore,
+                                 String highScoreName,
+                                 boolean saved, boolean saveError) {
+        drawer.drawVictoryEntry(name, score, highScore, highScoreName, saved, saveError,
+                environment.getWidth(), environment.getHeight());
+    }
+
+    @Override
+    public void drawHud(int lives, int score, int highScore) {
+        drawer.drawHud(lives, score, highScore);
+    }
+
+    private void drawGroundTile(javafx.scene.image.Image ground, double x, double y,
+                                double width, double height, long tileIndex) {
+        if (tileIndex % 2 == 0) drawer.drawImage(ground, (int) x, (int) y,
+                (int) width, (int) height);
+        else drawer.drawMirroredImage(ground, x, y, width, height);
     }
 }
